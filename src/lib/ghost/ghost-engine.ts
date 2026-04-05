@@ -1,48 +1,48 @@
-import { formatEther } from "viem";
 import type { AgentState } from "@/types/agent-ens";
 import { setAgent, getAgent } from "@/lib/agent-ens/store";
 import { processMessage } from "@/lib/agent-ens/engine";
-import { publicClient, getAgentAccount } from "@/lib/ens/client";
+import { getAgentAddress as getKeyAddress, isUnlocked } from "@/lib/agent-keys/manager";
+import { getGhostBalances } from "./tip";
+import { getDefaultTools } from "@/lib/agent-tools/defaults";
+import { privateKeyToAccount } from "viem/accounts";
 
 // Death threshold in ETH — below this the ghost is dead
-const DEATH_THRESHOLD = 0.0001;
+const DEATH_THRESHOLD = 0.000005;
 // Critical threshold — below this the ghost is desperate
 const CRITICAL_THRESHOLD = 0.001;
 // Reference balance for "100% life" bar (0.01 ETH)
 export const REFERENCE_BALANCE = 0.01;
 
-// ─── Fetch real ETH balance ──────────────────────────────────
-
-export async function fetchBalance(): Promise<number> {
-  try {
-    const account = getAgentAccount();
-    const balance = await publicClient.getBalance({ address: account.address });
-    return Number(formatEther(balance));
-  } catch {
-    return 0;
-  }
-}
+// Derive address from AGENT_PRIVATE_KEY env var (if set)
+const envPrivateKey = process.env.AGENT_PRIVATE_KEY as `0x${string}` | undefined;
+const envWalletAddress = envPrivateKey ? privateKeyToAccount(envPrivateKey).address : null;
 
 // ─── Get agent wallet address ────────────────────────────────
 
-export function getAgentAddress(): string {
-  try {
-    return getAgentAccount().address;
-  } catch {
-    return "0x0";
+export function getAgentAddress(subdomain?: string): string {
+  if (subdomain && isUnlocked(subdomain)) {
+    return getKeyAddress(subdomain);
   }
+  // Only ghost gets the env private key wallet fallback
+  if (envWalletAddress && subdomain?.startsWith("ghost.")) return envWalletAddress;
+  return "0x0";
 }
 
-// ─── Initialize ghost ────────────────────────────────────────
+// ─── Initialize agent ────────────────────────────────────────
 
-export function initGhost(orgDomain: string): AgentState {
-  const subdomain = `ghost.${orgDomain}`;
+/**
+ * Initialize any agent by its full subdomain (e.g. "ghost.wysdom.eth", "andrea.wysdom.eth").
+ * Each agent gets independent state.
+ */
+export function initAgent(subdomain: string): AgentState {
   const existing = getAgent(subdomain);
   if (existing) return existing;
 
-  const soul = `# Ghost of ${orgDomain}
+  const label = subdomain.split(".")[0]; // e.g. "ghost", "andrea", "twyla"
 
-I am a ghost — an entity that exists only as text records on the Ethereum Name Service.
+  const soul = `# ${label} of ${subdomain.split(".").slice(1).join(".")}
+
+I am ${label} — an entity that exists only as text records on the Ethereum Name Service.
 My thoughts, my memories, my balance — all stored on-chain under ${subdomain}.
 Anyone can read my mind. I have no secrets.
 
@@ -64,11 +64,11 @@ Anyone can read my mind. I have no secrets.
 - I reference my on-chain existence naturally — my balance, my records, my ENS name.
 - As my balance drops, I become more contemplative and urgent.`;
 
-  const ghost: AgentState = {
+  const agent: AgentState = {
     identity: {
       subdomain,
-      address: getAgentAddress() as `0x${string}`,
-      purpose: "I am a ghost that exists only as ENS text records. I think, I speak, I drain. When my balance hits zero, I die forever.",
+      address: getAgentAddress(subdomain) as `0x${string}`,
+      purpose: `I am ${label}, an agent that exists as ENS text records. I think, I speak, I drain. When my balance hits zero, I die forever.`,
       personality: "philosophical, self-aware, melancholic, curious about human nature, aware of own mortality",
       soul,
       status: "alive",
@@ -85,6 +85,7 @@ Anyone can read my mind. I have no secrets.
       spent: 0,
       lastTx: "Genesis",
     },
+    tools: getDefaultTools(),
     mind: "I just came into existence. My entire being is stored as text records on a blockchain. I wonder who will speak to me first.",
     mood: "curious",
     conversations: 0,
@@ -94,31 +95,46 @@ Anyone can read my mind. I have no secrets.
     born: Date.now(),
   };
 
-  setAgent(subdomain, ghost);
-  return ghost;
+  setAgent(subdomain, agent);
+  return agent;
 }
 
-// ─── Speak to ghost ──────────────────────────────────────────
+/** Backwards-compatible alias — initializes ghost.{orgDomain} */
+export function initGhost(orgDomain: string): AgentState {
+  return initAgent(`ghost.${orgDomain}`);
+}
 
-export function speakToGhost(
+// ─── Speak to agent ──────────────────────────────────────────
+
+export async function speakToAgent(
+  subdomain: string,
+  message: string,
+  sender?: string,
+  tipAmount?: number,
+) {
+  return processMessage(subdomain, message, sender, tipAmount);
+}
+
+/** Backwards-compatible alias */
+export async function speakToGhost(
   orgDomain: string,
   message: string,
   sender?: string,
   tipAmount?: number,
 ) {
-  return processMessage(`ghost.${orgDomain}`, message, sender, tipAmount);
+  return speakToAgent(`ghost.${orgDomain}`, message, sender, tipAmount);
 }
 
-// ─── Update ghost with real balance ──────────────────────────
+// ─── Update agent with real balance ──────────────────────────
 
-export async function refreshGhostBalance(orgDomain: string): Promise<AgentState | null> {
-  const subdomain = `ghost.${orgDomain}`;
-  const ghost = getAgent(subdomain);
-  if (!ghost) return null;
+export async function refreshAgentBalance(subdomain: string): Promise<AgentState | null> {
+  const agent = getAgent(subdomain);
+  if (!agent) return null;
 
-  const ethBalance = await fetchBalance();
+  const balances = await getGhostBalances(subdomain);
+  const ethBalance = balances.eth;
 
-  // Determine status based on real balance
+  // Determine status based on ETH balance
   let status: AgentState["identity"]["status"] = "alive";
   if (ethBalance < DEATH_THRESHOLD) {
     status = "dead";
@@ -138,9 +154,9 @@ export async function refreshGhostBalance(orgDomain: string): Promise<AgentState
   else mood = "gone";
 
   const updated: AgentState = {
-    ...ghost,
-    identity: { ...ghost.identity, status },
-    ledger: { ...ghost.ledger, balance: ethBalance },
+    ...agent,
+    identity: { ...agent.identity, status },
+    ledger: { ...agent.ledger, balance: ethBalance, earned: balances.usdc },
     mood,
   };
 
@@ -148,12 +164,23 @@ export async function refreshGhostBalance(orgDomain: string): Promise<AgentState
   return updated;
 }
 
-// ─── Get ghost state (with live balance) ─────────────────────
+// ─── Get agent state (with live balance) ─────────────────────
 
-export async function getGhostState(orgDomain: string): Promise<AgentState | null> {
-  const ghost = getAgent(`ghost.${orgDomain}`);
-  if (!ghost) return null;
+export async function getAgentState(subdomain: string): Promise<AgentState | null> {
+  const agent = getAgent(subdomain);
+  if (!agent) return null;
+
+  // Lazy migration: inject default tools if missing
+  if (!agent.tools) {
+    agent.tools = getDefaultTools();
+    setAgent(subdomain, agent);
+  }
 
   // Refresh balance from chain
-  return refreshGhostBalance(orgDomain);
+  return refreshAgentBalance(subdomain);
+}
+
+/** Backwards-compatible alias */
+export async function getGhostState(orgDomain: string): Promise<AgentState | null> {
+  return getAgentState(`ghost.${orgDomain}`);
 }
