@@ -14,7 +14,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Agentic Payroll",
+  title: "Ghost in a Machine",
   description: "Autonomous payroll powered by ENS and USDC",
 };
 
