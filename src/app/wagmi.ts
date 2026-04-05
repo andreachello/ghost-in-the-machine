@@ -1,9 +1,9 @@
 import { getDefaultConfig } from "@rainbow-me/rainbowkit";
-import { sepolia } from "wagmi/chains";
+import { base, mainnet, sepolia } from "wagmi/chains";
 
 export const config = getDefaultConfig({
-  appName: "Agentic Payroll",
+  appName: "Ghost of wysdom.eth",
   projectId: process.env.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID || "demo",
-  chains: [sepolia],
+  chains: [base, mainnet, sepolia],
   ssr: true,
 });
