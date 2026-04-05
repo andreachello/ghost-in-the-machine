@@ -10,10 +10,12 @@ import type { Payment } from "@/types/payment";
  * Execute a single USDC payment to an employee
  */
 export async function executeSinglePayment(
-  payment: Payment
+  payment: Payment,
+  orgDomain?: string
 ): Promise<{ txHash: `0x${string}`; success: boolean }> {
-  const walletClient = getAgentWalletClient();
-  const account = getAgentAccount();
+  const domain = orgDomain || payment.employeeSubdomain;
+  const walletClient = getAgentWalletClient(domain);
+  const account = getAgentAccount(domain);
   const amountRaw = parseUnits(payment.amount.toString(), 6);
 
   try {
@@ -99,8 +101,8 @@ export async function executeSinglePayment(
 /**
  * Get treasury USDC balance
  */
-export async function getTreasuryBalance(): Promise<bigint> {
-  const account = getAgentAccount();
+export async function getTreasuryBalance(orgDomain: string): Promise<bigint> {
+  const account = getAgentAccount(orgDomain);
   const balance = await publicClient.readContract({
     address: MOCK_USDC_ADDRESS,
     abi: mockUsdcAbi,
@@ -113,9 +115,9 @@ export async function getTreasuryBalance(): Promise<bigint> {
 /**
  * Mint mock USDC to the treasury (test only)
  */
-export async function mintToTreasury(amount: number): Promise<`0x${string}`> {
-  const walletClient = getAgentWalletClient();
-  const account = getAgentAccount();
+export async function mintToTreasury(amount: number, orgDomain: string): Promise<`0x${string}`> {
+  const walletClient = getAgentWalletClient(orgDomain);
+  const account = getAgentAccount(orgDomain);
   const amountRaw = parseUnits(amount.toString(), 6);
 
   const hash = await walletClient.writeContract({

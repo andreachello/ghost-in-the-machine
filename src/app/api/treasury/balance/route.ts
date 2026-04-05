@@ -2,9 +2,10 @@ import { NextRequest } from "next/server";
 import { formatUnits } from "viem";
 import { getTreasuryBalance, mintToTreasury } from "@/lib/payments/executor";
 
-export async function GET() {
+export async function GET(request: NextRequest) {
+  const org = request.nextUrl.searchParams.get("org") || "wysdom.eth";
   try {
-    const balanceRaw = await getTreasuryBalance();
+    const balanceRaw = await getTreasuryBalance(org);
     const balance = formatUnits(balanceRaw, 6);
     return Response.json({ balance: Number(balance), balanceRaw: balanceRaw.toString() });
   } catch (error) {
@@ -25,7 +26,8 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    const txHash = await mintToTreasury(amount);
+    const org = body.org || "wysdom.eth";
+    const txHash = await mintToTreasury(amount, org);
     return Response.json({ success: true, amount, txHash });
   } catch (error) {
     return Response.json(

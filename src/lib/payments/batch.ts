@@ -16,10 +16,11 @@ interface BatchPaymentInput {
  * Execute a batch of payments in a single transaction
  */
 export async function executeBatchPayment(
-  payments: Payment[]
+  payments: Payment[],
+  orgDomain: string
 ): Promise<{ txHash: `0x${string}`; success: boolean }> {
-  const walletClient = getAgentWalletClient();
-  const account = getAgentAccount();
+  const walletClient = getAgentWalletClient(orgDomain);
+  const account = getAgentAccount(orgDomain);
 
   // Calculate total amount needed
   const totalAmount = payments.reduce(

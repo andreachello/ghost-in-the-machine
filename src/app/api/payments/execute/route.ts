@@ -5,7 +5,8 @@ import { store } from "@/lib/agent/store";
 
 export async function POST(request: NextRequest) {
   const body = await request.json();
-  const { paymentId, paymentIds } = body;
+  const { paymentId, paymentIds, org } = body;
+  const orgDomain = org || "wysdom.eth";
 
   // Batch execution
   if (paymentIds && Array.isArray(paymentIds)) {
@@ -22,7 +23,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const result = await executeBatchPayment(payments);
+    const result = await executeBatchPayment(payments, orgDomain);
     return Response.json(result);
   }
 
@@ -45,6 +46,6 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const result = await executeSinglePayment(payment);
+  const result = await executeSinglePayment(payment, orgDomain);
   return Response.json(result);
 }
