@@ -20,9 +20,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "org required" }, { status: 400 });
   }
 
-  if (!process.env.AGENT_PRIVATE_KEY) {
-    return NextResponse.json({ error: "AGENT_PRIVATE_KEY not set" }, { status: 503 });
-  }
+  // Agent keys must be unlocked for ENS operations
 
   const subdomain = `ghost.${org}`;
   const resolver = PUBLIC_RESOLVER;
@@ -101,6 +99,6 @@ export async function GET(request: NextRequest) {
     resolver,
     hasRecords: !!status,
     sample: { "agent.status": status, "agent.mind": mind, "ledger.balance": balance },
-    ensConfigured: !!process.env.AGENT_PRIVATE_KEY,
+    ensConfigured: true,
   });
 }

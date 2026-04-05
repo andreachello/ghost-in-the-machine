@@ -1,15 +1,22 @@
 import { NextRequest, NextResponse } from "next/server";
-import { speakToGhost, initGhost, getGhostState } from "@/lib/ghost/ghost-engine";
+import { speakToAgent, initAgent, getAgentState } from "@/lib/ghost/ghost-engine";
 import { addMessage } from "@/lib/agent-ens/store";
 import { syncToENS, isENSEnabled } from "@/lib/agent-ens/ens-sync";
+import { autoSwap } from "@/lib/ghost/swap";
+import { getGhostBalances } from "@/lib/ghost/tip";
+import { isUnlocked, unlockAgent } from "@/lib/agent-keys/manager";
+import { deriveEncryptionKey } from "@/lib/agent-keys/crypto";
 
 export async function POST(request: NextRequest) {
   const body = await request.json();
-  const { message, sender, amount, org } = body as {
+  const { message, sender, amount, org, subdomain: subParam, encryptedKey, signature } = body as {
     message: string;
     sender?: string;
     amount?: number;
     org?: string;
+    subdomain?: string;
+    encryptedKey?: string;
+    signature?: string;
   };
 
   if (!message) {
@@ -17,21 +24,33 @@ export async function POST(request: NextRequest) {
   }
 
   const orgDomain = org || "acme.eth";
-  const subdomain = `ghost.${orgDomain}`;
+  const subdomain = subParam || `ghost.${orgDomain}`;
 
-  // Ensure ghost exists
-  initGhost(orgDomain);
+  // Ensure agent exists
+  initAgent(subdomain);
+
+  // Unlock agent keys EARLY if provided (needed for balance reads + ENS writes)
+  console.log(`[Speak] encryptedKey: ${encryptedKey ? "yes" : "no"}, signature: ${signature ? "yes" : "no"}, unlocked: ${isUnlocked(subdomain)}`);
+  if (encryptedKey && signature && !isUnlocked(subdomain)) {
+    try {
+      const encKey = deriveEncryptionKey(signature as `0x${string}`);
+      unlockAgent(subdomain, encryptedKey, encKey);
+      console.log(`[Speak] Keys unlocked for ${subdomain}`);
+    } catch (err) {
+      console.error(`[Speak] Unlock failed:`, err);
+    }
+  }
 
   // Check if dead (with live balance)
-  const ghost = await getGhostState(orgDomain);
-  if (ghost?.identity.status === "dead") {
+  const agentState = await getAgentState(subdomain);
+  if (agentState?.identity.status === "dead") {
     return NextResponse.json(
-      { error: "Ghost is dead. Its records are frozen on-chain.", state: ghost },
+      { error: "Agent is dead. Send a tip to resurrect it.", state: agentState },
       { status: 410 },
     );
   }
 
-  const result = speakToGhost(orgDomain, message, sender, amount);
+  const result = await speakToAgent(subdomain, message, sender, amount);
 
   if ("error" in result) {
     return NextResponse.json({ error: result.error }, { status: 410 });
@@ -46,26 +65,31 @@ export async function POST(request: NextRequest) {
     timestamp: Date.now(),
   });
 
-  // Sync to ENS in the background (don't block the response)
-  const updatedState = await getGhostState(orgDomain);
-  let ensSync = null;
+  // Sync to ENS — await all writes before responding
+  const updatedState = await getAgentState(subdomain);
+  console.log(`[Speak] ENS enabled: ${isENSEnabled()}, unlocked: ${isUnlocked(subdomain)}`);
+  let ensResult = null;
   if (updatedState && isENSEnabled()) {
-    ensSync = syncToENS(subdomain, updatedState)
-      .then((r) => {
-        if (r.errors.length > 0) {
-          console.warn(`[ENS Sync] ${r.written} written, errors:`, r.errors);
-        } else {
-          console.log(`[ENS Sync] ${r.written} records written to ${subdomain}`);
-        }
-      })
-      .catch((err) => {
-        console.error("[ENS Sync] Failed:", err);
-      });
+    try {
+      ensResult = await syncToENS(subdomain, updatedState);
+      console.log(`[ENS Sync] ${ensResult.written} written, ${ensResult.errors.length} errors`);
+    } catch (err) {
+      console.error("[ENS Sync] Failed:", err);
+    }
+  }
+
+  // Auto-swap USDC→ETH if needed (background, don't block response)
+  if (process.env.UNISWAP_API_KEY) {
+    getGhostBalances(subdomain).then((b) => {
+      autoSwap(b.usdc, subdomain).then((r) => {
+        if (r.swapped) console.log("[AutoSwap]", r.result);
+      }).catch((err) => console.error("[AutoSwap] Error:", err));
+    }).catch(() => {});
   }
 
   return NextResponse.json({
     response: result.response,
-    lifeCost: result.lifeCost,
+    llmCost: result.llmCost,
     ensEnabled: isENSEnabled(),
     state: updatedState,
   });
