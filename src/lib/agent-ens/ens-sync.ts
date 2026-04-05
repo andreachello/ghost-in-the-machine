@@ -1,16 +1,19 @@
-import { setTextRecord } from "@/lib/ens/writer";
+import { setTextRecord, setTextRecordsBatch } from "@/lib/ens/writer";
 import { getTextRecord } from "@/lib/ens/reader";
+import { publicClient } from "@/lib/ens/client";
 import type { AgentState } from "@/types/agent-ens";
-import { stateToENSRecords } from "./memory";
+import { stateToENSRecords, ensRecordsToState } from "./memory";
+import { setAgent } from "./store";
+import { toolConfigKey } from "@/lib/agent-tools/registry";
 
 // ─── Check if ENS writing is available ───────────────────────
 
 export function isENSEnabled(): boolean {
-  return !!(process.env.AGENT_PRIVATE_KEY && (process.env.NEXT_PUBLIC_MAINNET_RPC_URL || process.env.NEXT_PUBLIC_SEPOLIA_RPC_URL));
+  return !!(process.env.NEXT_PUBLIC_MAINNET_RPC_URL || process.env.NEXT_PUBLIC_SEPOLIA_RPC_URL);
 }
 
-// All record keys the ghost uses
-const ALL_KEYS = [
+// Static record keys the ghost uses
+const STATIC_KEYS = [
   "agent.status",
   "agent.mood",
   "agent.mind",
@@ -30,7 +33,21 @@ const ALL_KEYS = [
   "agent.personality",
   "agent.born",
   "agent.soul",
+  "tools.manifest",
+  "agent.wallet",
+  "agent.encryptedKey",
 ];
+
+/** Build full key list including dynamic tools.config.* keys from state */
+function getAllKeys(state?: AgentState): string[] {
+  const keys = [...STATIC_KEYS];
+  if (state?.tools) {
+    for (const toolId of state.tools.manifest) {
+      keys.push(toolConfigKey(toolId));
+    }
+  }
+  return keys;
+}
 
 // Cache of last written values — only write if changed
 const lastWritten: Record<string, Record<string, string>> = {};
@@ -46,38 +63,45 @@ export async function syncToENS(
   }
 
   const allRecords = stateToENSRecords(state);
-  const prev = lastWritten[subdomain] || {};
+  const allKeys = getAllKeys(state);
 
-  // Find which records actually changed
-  const changedKeys = ALL_KEYS.filter((key) => {
-    const newVal = allRecords[key];
-    return newVal !== undefined && newVal !== prev[key];
+  // AGGRESSIVE: Write ALL records every time, no caching, no diffing
+  const keysToWrite = allKeys.filter((key) => {
+    const val = allRecords[key];
+    return val !== undefined && val !== "";
   });
 
-  if (changedKeys.length === 0) {
-    return { written: 0, skipped: ALL_KEYS.length, errors: [] };
+  console.log(`[ENS Sync] WRITING ${keysToWrite.length} records for ${subdomain} via multicall`);
+
+  // Build records object for batch write
+  const recordsToWrite: Record<string, string> = {};
+  for (const key of keysToWrite) {
+    recordsToWrite[key] = allRecords[key];
   }
 
-  let written = 0;
   const errors: string[] = [];
+  let written = 0;
 
-  for (const key of changedKeys) {
-    const value = allRecords[key];
-    try {
-      await setTextRecord(subdomain, key, value);
-      // Update cache
-      if (!lastWritten[subdomain]) lastWritten[subdomain] = {};
-      lastWritten[subdomain][key] = value;
-      written++;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      errors.push(`${key}: ${msg.slice(0, 100)}`);
-      // If first write fails, likely auth/gas issue — abort
-      if (written === 0 && errors.length >= 1) break;
+  try {
+    // Single multicall transaction for ALL records
+    const txHash = await setTextRecordsBatch(subdomain, recordsToWrite);
+    console.log(`[ENS Sync] Multicall sent, waiting for confirmation...`);
+
+    const receipt = await publicClient.waitForTransactionReceipt({ hash: txHash, timeout: 120_000 });
+    if (receipt.status === "success") {
+      written = keysToWrite.length;
+      console.log(`[ENS Sync] ✓ ALL ${written} records CONFIRMED in block ${receipt.blockNumber} (gas: ${receipt.gasUsed})`);
+    } else {
+      errors.push("multicall reverted on-chain");
+      console.error(`[ENS Sync] ✗ Multicall REVERTED in block ${receipt.blockNumber}`);
     }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(`[ENS Sync] ✗ Multicall failed: ${msg.slice(0, 200)}`);
+    errors.push(msg.slice(0, 100));
   }
 
-  return { written, skipped: ALL_KEYS.length - changedKeys.length, errors };
+  return { written, skipped: 0, errors };
 }
 
 // ─── Read all records from ENS ───────────────────────────────
@@ -92,19 +116,39 @@ export async function readFromENS(
     if (!status) return null;
 
     const records: Record<string, string> = {};
-    const results = await Promise.allSettled(
-      ALL_KEYS.map((key) => getTextRecord(subdomain, key))
+
+    // First pass: read all static keys
+    const staticResults = await Promise.allSettled(
+      STATIC_KEYS.map((key) => getTextRecord(subdomain, key))
     );
 
-    ALL_KEYS.forEach((key, i) => {
-      const result = results[i];
+    STATIC_KEYS.forEach((key, i) => {
+      const result = staticResults[i];
       if (result.status === "fulfilled" && result.value) {
         records[key] = result.value;
       }
     });
 
-    // Seed the cache so first sync only writes what's different from on-chain
-    lastWritten[subdomain] = { ...records };
+    // Second pass: if manifest exists, read tool config keys
+    const manifestRaw = records["tools.manifest"];
+    if (manifestRaw) {
+      try {
+        const manifest: string[] = JSON.parse(manifestRaw);
+        const toolKeys = manifest.map((id) => toolConfigKey(id));
+        const toolResults = await Promise.allSettled(
+          toolKeys.map((key) => getTextRecord(subdomain, key))
+        );
+        toolKeys.forEach((key, i) => {
+          const result = toolResults[i];
+          if (result.status === "fulfilled" && result.value) {
+            records[key] = result.value;
+          }
+        });
+      } catch { /* malformed manifest, skip tool configs */ }
+    }
+
+    // Don't seed lastWritten — we want all records to be written fresh
+    // lastWritten[subdomain] = { ...records };
 
     return records;
   } catch {
@@ -115,5 +159,9 @@ export async function readFromENS(
 // ─── Seed cache from on-chain (call once on startup) ─────────
 
 export async function seedCache(subdomain: string): Promise<void> {
-  await readFromENS(subdomain);
+  const records = await readFromENS(subdomain);
+  if (records) {
+    const state = ensRecordsToState(subdomain, records);
+    setAgent(subdomain, state);
+  }
 }

@@ -102,13 +102,18 @@ export function drainLife(subdomain: string, amount: number): number {
 
 export function addLife(subdomain: string, amount: number): number {
   const agent = store.agents.get(subdomain);
-  if (!agent || agent.identity.status === "dead") return 0;
+  if (!agent) return 0;
 
   agent.ledger.balance += amount;
   agent.ledger.earned += amount;
 
-  if (agent.identity.status === "critical" && agent.ledger.balance > 150) {
-    agent.identity.status = "alive";
+  // Resurrect dead or critical agents if balance is healthy enough
+  if (agent.identity.status === "dead" || agent.identity.status === "critical") {
+    if (agent.ledger.balance > 0.001) {
+      agent.identity.status = "alive";
+    } else if (agent.identity.status === "dead" && agent.ledger.balance > 0) {
+      agent.identity.status = "critical";
+    }
   }
 
   store.agents.set(subdomain, agent);

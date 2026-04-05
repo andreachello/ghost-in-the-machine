@@ -1,17 +1,23 @@
 import type { AgentState } from "@/types/agent-ens";
+import type { AgentToolConfig } from "@/types/agent-tools";
 import { ENS_KEYS } from "./schema";
+import { keccak256, toHex } from "viem";
 
 // ─── Convert AgentState to ENS text records ──────────────────
 
 export function stateToENSRecords(state: AgentState): Record<string, string> {
-  return {
+  const records: Record<string, string> = {
     [ENS_KEYS.STATUS]: state.identity.status,
     [ENS_KEYS.PURPOSE]: state.identity.purpose,
     [ENS_KEYS.PERSONALITY]: state.identity.personality,
-    [ENS_KEYS.SOUL]: state.identity.soul,
+    [ENS_KEYS.SOUL]: state.identity.soul
+      ? keccak256(toHex(state.identity.soul))
+      : "",
     [ENS_KEYS.CONTEXT]: state.memory.context,
     [ENS_KEYS.LEARNED]: state.memory.learned,
-    [ENS_KEYS.MESSAGES]: state.memory.messages,
+    [ENS_KEYS.MESSAGES]: state.memory.messages
+      ? keccak256(toHex(state.memory.messages))
+      : "",
     [ENS_KEYS.TASK_CURRENT]: state.task?.description || "",
     [ENS_KEYS.TASK_STATUS]: state.task?.status || "",
     [ENS_KEYS.TASK_OUTPUT]: state.task?.output || "",
@@ -28,14 +34,51 @@ export function stateToENSRecords(state: AgentState): Record<string, string> {
     [ENS_KEYS.BORN]: String(state.born),
     [ENS_KEYS.ALIVE]: state.identity.status !== "dead" ? "true" : "false",
   };
+
+  // Wallet address and encrypted key
+  if (state.identity.address) {
+    records["agent.wallet"] = state.identity.address;
+  }
+  if (state.identity.encryptedKey) {
+    records["agent.encryptedKey"] = state.identity.encryptedKey;
+  }
+
+  // Serialize tools to ENS records
+  if (state.tools) {
+    records[ENS_KEYS.TOOLS_MANIFEST] = JSON.stringify(state.tools.manifest);
+    for (const [toolId, config] of Object.entries(state.tools.configs)) {
+      records[`tools.config.${toolId}`] = JSON.stringify(config);
+    }
+  }
+
+  return records;
 }
 
 // ─── Convert ENS text records to AgentState ──────────────────
 
 export function ensRecordsToState(subdomain: string, records: Record<string, string>): AgentState {
+  // Parse tools from ENS records
+  let tools: import("@/types/agent-tools").AgentTools | undefined;
+  const manifestRaw = records[ENS_KEYS.TOOLS_MANIFEST];
+  if (manifestRaw) {
+    try {
+      const manifest: string[] = JSON.parse(manifestRaw);
+      const configs: Record<string, AgentToolConfig> = {};
+      for (const toolId of manifest) {
+        const configRaw = records[`tools.config.${toolId}`];
+        if (configRaw) {
+          try { configs[toolId] = JSON.parse(configRaw); } catch { /* skip malformed */ }
+        }
+      }
+      tools = { manifest, configs };
+    } catch { /* skip malformed manifest */ }
+  }
+
   return {
     identity: {
       subdomain,
+      address: records["agent.wallet"] as `0x${string}` | undefined,
+      encryptedKey: records["agent.encryptedKey"] || undefined,
       purpose: records[ENS_KEYS.PURPOSE] || "",
       personality: records[ENS_KEYS.PERSONALITY] || "",
       soul: records[ENS_KEYS.SOUL] || "",
@@ -61,6 +104,7 @@ export function ensRecordsToState(subdomain: string, records: Record<string, str
       spent: Number(records[ENS_KEYS.SPENT]) || 0,
       lastTx: records[ENS_KEYS.LAST_TX] || "",
     },
+    tools,
     mind: records[ENS_KEYS.MIND] || "",
     mood: records[ENS_KEYS.MOOD] || "",
     conversations: Number(records[ENS_KEYS.CONVERSATIONS]) || 0,
