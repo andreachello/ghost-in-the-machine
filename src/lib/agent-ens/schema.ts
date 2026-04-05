@@ -34,6 +34,9 @@ export const ENS_KEYS = {
   BORN: "agent.born",
   ALIVE: "agent.alive",
   SOUL: "agent.soul",
+
+  // Tools
+  TOOLS_MANIFEST: "tools.manifest",
 } as const;
 
 export type ENSKey = (typeof ENS_KEYS)[keyof typeof ENS_KEYS];

@@ -5,6 +5,7 @@ export type AgentStatus = "alive" | "working" | "idle" | "critical" | "dead";
 export interface AgentIdentity {
   subdomain: string;        // e.g. "ghost.acme.eth" or "researcher.acme.eth"
   address?: `0x${string}`;
+  encryptedKey?: string;    // AES-256-GCM encrypted private key (stored in ENS)
   purpose: string;
   personality: string;
   soul: string;             // markdown document defining the agent's core identity
@@ -46,6 +47,7 @@ export interface AgentState {
   memory: AgentMemory;
   task: AgentTask | null;
   ledger: AgentLedger;
+  tools?: import("./agent-tools").AgentTools;
   conversations: number;
   lastSpeaker: string;
   lastMessage: string;        // last human message received
@@ -82,5 +84,5 @@ export interface EngineResponse {
   response: string;
   stateUpdates: Partial<AgentState>;
   payments?: NanoPayment[];  // any agent-to-agent payments triggered
-  lifeCost?: number;         // for ghost mode
+  llmCost?: number;          // USDC cost of LLM API call
 }
